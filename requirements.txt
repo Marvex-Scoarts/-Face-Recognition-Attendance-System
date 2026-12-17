@@ -1,7 +1,5 @@
 streamlit
 opencv-python-headless
-dlib-bin
-face-recognition
 numpy
 pandas
 Pillow
