@@ -24,8 +24,14 @@ if not os.path.exists(CSV_PATH):
 YUNET_PATH = os.path.join(MODELS_DIR, "face_detection_yunet_2023mar.onnx")
 SFACE_PATH = os.path.join(MODELS_DIR, "face_recognition_sface_2021dec.onnx")
 
-YUNET_URL = "https://huggingface.co"
-SFACE_URL = "https://huggingface.co"
+YUNET_URL = (
+    "https://huggingface.co"
+    "face_detection_yunet_2023mar.onnx"
+)
+SFACE_URL = (
+    "https://huggingface.co"
+    "face_recognition_sface_2021dec.onnx"
+)
 
 @st.cache_resource
 def load_models():
