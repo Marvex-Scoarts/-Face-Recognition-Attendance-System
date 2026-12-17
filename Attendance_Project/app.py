@@ -24,18 +24,17 @@ if not os.path.exists(CSV_PATH):
 YUNET_PATH = os.path.join(MODELS_DIR, "face_detection_yunet_2023mar.onnx")
 SFACE_PATH = os.path.join(MODELS_DIR, "face_recognition_sface_2021dec.onnx")
 
+YUNET_URL = "https://huggingface.co"
+SFACE_URL = "https://huggingface.co"
+
 @st.cache_resource
 def load_models():
-    if not os.path.exists(YUNET_PATH):
-        urllib.request.urlretrieve(
-            "https://github.com",
-            YUNET_PATH,
-        )
-    if not os.path.exists(SFACE_PATH):
-        urllib.request.urlretrieve(
-            "https://github.com",
-            SFACE_PATH,
-        )
+    for path, url in [(YUNET_PATH, YUNET_URL), (SFACE_PATH, SFACE_URL)]:
+        # Remove corrupted/incomplete files under 50KB
+        if os.path.exists(path) and os.path.getsize(path) < 50_000:
+            os.remove(path)
+        if not os.path.exists(path):
+            urllib.request.urlretrieve(url, path)
     detector = cv2.FaceDetectorYN.create(YUNET_PATH, "", (320, 320), 0.8, 0.3, 5000)
     recognizer = cv2.FaceRecognizerSF.create(SFACE_PATH, "")
     return detector, recognizer
