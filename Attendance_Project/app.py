@@ -1,5 +1,4 @@
 import os
-import urllib.request
 from datetime import datetime
 import cv2
 import numpy as np
@@ -13,63 +12,55 @@ st.write("Register a face or use your webcam to log attendance automatically.")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 IMAGES_DIR = os.path.join(BASE_DIR, "images")
-MODELS_DIR = os.path.join(BASE_DIR, "models")
 CSV_PATH = os.path.join(BASE_DIR, "attendance.csv")
 
 os.makedirs(IMAGES_DIR, exist_ok=True)
-os.makedirs(MODELS_DIR, exist_ok=True)
 if not os.path.exists(CSV_PATH):
     pd.DataFrame(columns=["Name", "Timestamp"]).to_csv(CSV_PATH, index=False)
 
-YUNET_PATH = os.path.join(MODELS_DIR, "face_detection_yunet_2023mar.onnx")
-SFACE_PATH = os.path.join(MODELS_DIR, "face_recognition_sface_2021dec.onnx")
+# Built-in OpenCV Haar Cascade (no external downloads required)
+CASCADE_PATH = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+face_cascade = cv2.CascadeClassifier(CASCADE_PATH)
 
-YUNET_URL = (
-    "https://huggingface.co"
-    "face_detection_yunet_2023mar.onnx"
-)
-SFACE_URL = (
-    "https://huggingface.co"
-    "face_recognition_sface_2021dec.onnx"
-)
-
-@st.cache_resource
-def load_models():
-    for path, url in [(YUNET_PATH, YUNET_URL), (SFACE_PATH, SFACE_URL)]:
-        # Remove corrupted/incomplete files under 50KB
-        if os.path.exists(path) and os.path.getsize(path) < 50_000:
-            os.remove(path)
-        if not os.path.exists(path):
-            urllib.request.urlretrieve(url, path)
-    detector = cv2.FaceDetectorYN.create(YUNET_PATH, "", (320, 320), 0.8, 0.3, 5000)
-    recognizer = cv2.FaceRecognizerSF.create(SFACE_PATH, "")
-    return detector, recognizer
-
-detector, recognizer = load_models()
-
-def get_face_feature(bgr_img):
-    h, w, _ = bgr_img.shape
-    detector.setInputSize((w, h))
-    _, faces = detector.detect(bgr_img)
-    if faces is None or len(faces) == 0:
+def extract_face_signature(bgr_img):
+    gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
+    gray = cv2.equalizeHist(gray)
+    faces = face_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(60, 60))
+    if len(faces) == 0:
         return None, None
-    aligned = recognizer.alignCrop(bgr_img, faces[0])
-    feature = recognizer.feature(aligned)
-    return feature, faces[0]
+    # Pick largest detected face
+    x, y, w, h = max(faces, key=lambda rect: rect[2] * rect[3])
+    face_roi = cv2.resize(gray[y:y+h, x:x+w], (128, 128))
+    # Compute normalized LBP-style gradient & spatial histogram signature
+    gx = cv2.Sobel(face_roi, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(face_roi, cv2.CV_32F, 0, 1, ksize=3)
+    mag, _ = cv2.cartToPolar(gx, gy)
+    mag = cv2.normalize(mag, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    # Divide face into 4x4 grid cells for spatial facial structure matching
+    hists = []
+    cell_h, cell_w = 32, 32
+    for r in range(4):
+        for c in range(4):
+            patch = mag[r*cell_h:(r+1)*cell_h, c*cell_w:(c+1)*cell_w]
+            hist = cv2.calcHist([patch], [0], None, [32], [0, 256])
+            cv2.normalize(hist, hist)
+            hists.append(hist.flatten())
+    signature = np.concatenate(hists)
+    return signature, (x, y, w, h)
 
 @st.cache_resource
 def load_known_faces():
-    features, names = [], []
+    signatures, names = [], []
     for filename in os.listdir(IMAGES_DIR):
         if filename.lower().endswith((".jpg", ".jpeg", ".png")):
             path = os.path.join(IMAGES_DIR, filename)
             img = cv2.imread(path)
             if img is not None:
-                feat, _ = get_face_feature(img)
-                if feat is not None:
-                    features.append(feat)
+                sig, _ = extract_face_signature(img)
+                if sig is not None:
+                    signatures.append(sig)
                     names.append(os.path.splitext(filename)[0].replace("_", " ").title())
-    return features, names
+    return signatures, names
 
 def mark_attendance(name):
     df = pd.read_csv(CSV_PATH)
@@ -89,7 +80,7 @@ if st.sidebar.button("Save Profile") and new_name and uploaded_ref:
     st.cache_resource.clear()
     st.sidebar.success(f"Registered {new_name}!")
 
-known_features, known_names = load_known_faces()
+known_sigs, known_names = load_known_faces()
 
 st.subheader("2. Live Attendance Check-In")
 camera_photo = st.camera_input("Capture frame to verify identity")
@@ -97,28 +88,28 @@ camera_photo = st.camera_input("Capture frame to verify identity")
 if camera_photo is not None:
     rgb_frame = np.array(Image.open(camera_photo).convert("RGB"))
     bgr_frame = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
-    feat, face_box = get_face_feature(bgr_frame)
+    sig, face_box = extract_face_signature(bgr_frame)
 
-    if feat is None:
+    if sig is None:
         st.warning("No face detected. Ensure good lighting and face the camera directly.")
-    elif not known_features:
+    elif not known_sigs:
         st.warning("No reference profiles found. Register a face in the sidebar first.")
     else:
         best_score = -1.0
         best_name = "Unknown"
-        for k_feat, k_name in zip(known_features, known_names):
-            score = recognizer.match(feat, k_feat, cv2.FaceRecognizerSF_FR_COSINE)
+        for k_sig, k_name in zip(known_sigs, known_names):
+            score = cv2.compareHist(sig.astype(np.float32), k_sig.astype(np.float32), cv2.HISTCMP_CORREL)
             if score > best_score:
                 best_score = score
                 best_name = k_name
 
         annotated = rgb_frame.copy()
-        x, y, w, h = map(int, face_box[:4])
+        x, y, w, h = face_box
 
-        if best_score >= 0.363:
+        if best_score >= 0.65:
             color = (0, 200, 0)
             ts = mark_attendance(best_name)
-            st.success(f"Verified: **{best_name}** (Confidence: {best_score:.2f}) — Logged at `{ts}`")
+            st.success(f"Verified: **{best_name}** (Match Score: {best_score:.2f}) — Logged at `{ts}`")
         else:
             best_name = "Unknown"
             color = (255, 0, 0)
